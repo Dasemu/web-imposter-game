@@ -1,0 +1,74 @@
+name: Release
+
+# Every bump on main is tagged vX.Y.Z by version.yml; each tag builds the package and
+# publishes it as a release (GitHub Releases or Gitea Releases).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./version-assets.sh
+          npm ci
+          npx cap sync android
+          cd android
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > impostor.keystore
+            printf 'storeFile=../impostor.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+            ./gradlew assembleRelease --no-daemon
+            apk=app/build/outputs/apk/release/app-release.apk
+          else
+            ./gradlew assembleDebug --no-daemon
+            apk=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          cd ..
+          mkdir -p dist
+          cp "android/$apk" "dist/impostor-game-$GITHUB_REF_NAME.apk"
+
+      - name: Publish release
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [ "${GITEA_ACTIONS:-}" = true ]; then
+            api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+            id=$(curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+              "$api/releases" -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+            for f in dist/*; do
+              [ -f "$f" ] || continue
+              curl -fsS -X POST -H "Authorization: token $TOKEN" \
+                -F "attachment=@$f" "$api/releases/$id/assets?name=$(basename "$f")" >/dev/null
+            done
+          else
+            GH_TOKEN=$TOKEN gh release create "$tag" --title "$tag" --generate-notes dist/*
+          fi

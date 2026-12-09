@@ -1,16 +1,14 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [development, main]
   push:
-    branches: [development, main]
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  check:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +23,13 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
+      - name: Static checks
+        run: |
+          set -euo pipefail
+          node --check www/script.js
+          node --check www/sw.js
+          python3 -c "import json; [json.load(open(p)) for p in ('www/word-pools/manifest.json', 'www/manifest.webmanifest', 'package.json')]"
+          bash -n version-assets.sh
       - run: npm ci
       - run: npx cap sync android
       - name: Build debug APK
